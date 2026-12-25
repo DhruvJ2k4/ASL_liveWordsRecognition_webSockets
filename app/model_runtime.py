@@ -1,91 +1,3 @@
-# # -*- coding: utf-8 -*-
-# # Python 3.7
-# import os
-# import numpy as np
-# from typing import Dict, Any, Tuple, List
-# from concurrent.futures import ThreadPoolExecutor
-
-# # TensorFlow 2.3.1 / Keras API per your env
-# from tensorflow.keras.models import load_model  # noqa: E402
-
-# from .config import DIM, FRAMES, CHANNELS, MODEL_PATH, THRESHOLD, USE_DUMMY_MODEL
-# from .labels import LABELS
-
-# # A simple thread pool for offloading TF predict without blocking the event loop
-# _EXECUTOR = ThreadPoolExecutor(max_workers=int(os.getenv("INFER_WORKERS", "2")))
-
-# class DummyModel(object):
-#     """Deterministic stand-in when a real .h5 isn't present (for tests)."""
-#     def predict(self, x: np.ndarray) -> np.ndarray:
-#         # x shape: (1, FRAMES, H, W, C)
-#         batch = x.shape[0]
-#         logits = np.zeros((batch, len(LABELS)), dtype="float32")
-#         logits[:, 10] = 0.9  # push 'hello' as the default class
-#         return logits
-
-# def load_runtime_model():
-#     if USE_DUMMY_MODEL:
-#         return DummyModel()
-#     if not os.path.exists(MODEL_PATH):
-#         # Fallback gracefully (dev/test ergonomics).
-#         return DummyModel()
-#     return load_model(MODEL_PATH)
-
-# class VideoInferenceService(object):
-#     """Maintains a sliding window per connection and runs predictions safely."""
-#     def __init__(self, model):
-#         self.model = model
-#         # buffer: (n, H, W, C) in RGB [0,1]
-#         self._buffer = np.empty((0, DIM[1], DIM[0], CHANNELS), dtype="float32")
-
-#     def add_frame(self, frame_rgb: np.ndarray) -> None:
-#         frame_rgb = np.reshape(frame_rgb, (1, frame_rgb.shape[0], frame_rgb.shape[1], frame_rgb.shape[2]))
-#         self._buffer = np.append(self._buffer, frame_rgb, axis=0)
-#         # keep last FRAMES
-#         if self._buffer.shape[0] > FRAMES:
-#             self._buffer = self._buffer[-FRAMES:, :, :, :]
-
-#     def ready(self) -> bool:
-#         return self._buffer.shape[0] == FRAMES
-
-#     def _predict_sync(self) -> Dict[str, Any]:
-#         # model expects (1, T, H, W, C)
-#         inp = self._buffer.reshape(1, FRAMES, DIM[1], DIM[0], CHANNELS)
-#         probs = self.model.predict(inp)[0]  # shape: (num_classes,)
-#         best_idx = int(np.argmax(probs))
-#         best_prob = float(probs[best_idx])
-
-#         if best_prob >= THRESHOLD:
-#             label = LABELS.get(best_idx, str(best_idx))
-#         else:
-#             label = "none"
-
-#         # Top-5 for UI/debugging
-#         topk_idx = np.argsort(-probs)[:5].tolist()
-#         topk = [{"index": int(i), "label": LABELS.get(int(i), str(i)), "score": float(probs[int(i)])}
-#                 for i in topk_idx]
-
-#         return {
-#             "label": label,
-#             "score": best_prob,
-#             "index": best_idx,
-#             "topk": topk,
-#             "threshold": THRESHOLD,
-#         }
-
-#     async def predict(self) -> Dict[str, Any]:
-#         loop = None
-#         try:
-#             import asyncio
-#             loop = asyncio.get_running_loop()
-#         except Exception:
-#             pass
-#         if loop is not None:
-#             return await loop.run_in_executor(_EXECUTOR, self._predict_sync)
-#         # Fallback (non-async context)
-#         return self._predict_sync()
-# -*- coding: utf-8 -*-
-# Python 3.7
 import os
 import threading
 import numpy as np
@@ -99,7 +11,7 @@ from .config import (
 )
 from .labels import LABELS
 
-# CRITICAL FIX: Configure TensorFlow BEFORE any model loading
+# TensorFlow has to be set up before any model is loaded
 # This prevents memory leaks and crashes
 
 # 1. Limit threading to prevent CPU overload
@@ -120,25 +32,6 @@ else:
 
 # 3. Suppress TensorFlow warnings
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'  # 0=all, 1=INFO, 2=WARNING, 3=ERROR
-
-# 4. Optional: Force CPU-only execution (uncomment if CUDA issues persist)
-# tf.config.set_visible_devices([], 'GPU')
-
-# class DummyModel(object):
-#     def predict(self, x: np.ndarray) -> np.ndarray:
-#         # x: (1, T, H, W, C)
-#         batch = x.shape[0]
-#         num_classes = len(LABELS)
-#         logits = np.zeros((batch, num_classes), dtype="float32")
-#         logits[:, 10] = 0.9  # "hello"
-#         return logits
-
-# def load_runtime_model():
-#     if USE_DUMMY_MODEL:
-#         return DummyModel()
-#     if not os.path.exists(MODEL_PATH):
-#         return DummyModel()
-#     return load_model(MODEL_PATH)
 
 _MODEL_SINGLETON = None
 
@@ -167,16 +60,8 @@ def load_runtime_model():
 
 class VideoInferenceService(object):
     """
-    EXACT behavior parity with the user's script for:
-      - buffer management
-      - reshape order
-      - argmax + threshold
-    One active prediction thread at a time (like 'x' in the script).
-    
-    CRITICAL FIXES:
-    - Thread-safe buffer operations with lock
-    - Fixed buffer slicing to prevent memory leaks
-    - Proper cleanup on disconnect
+    Keeps the last FRAMES frames from one person and predicts a word from them.
+    One prediction runs at a time, on its own thread, so new frames never wait.
     """
     def __init__(self, model):
         self.model = model
@@ -185,7 +70,7 @@ class VideoInferenceService(object):
         self._worker = threading.Thread()
         self._last_result = {"label": "none", "score": 0.0}
         
-        # CRITICAL: Thread safety lock to prevent race conditions
+        # Frames arrive on one thread and are read on another, so both take this lock
         self._lock = threading.Lock()
         
         # Track prediction count for debugging
@@ -193,21 +78,14 @@ class VideoInferenceService(object):
 
     def add_frame_already_normalized(self, frame_norm: np.ndarray) -> None:
         """
-        Append a single normalized frame (H, W, C) exactly as user's code:
-          frame_resh = np.reshape(frame_res, (1, H, W, C))
-          np.append(buffer, frame_resh, axis=0)
-        
-        CRITICAL FIX: Thread-safe with proper buffer management
+        Add one frame of shape (H, W, C), already scaled to 0..1, and drop the oldest.
         """
         with self._lock:
             frame_resh = np.reshape(frame_norm, (1, frame_norm.shape[0], frame_norm.shape[1], frame_norm.shape[2]))
             self._buffer = np.append(self._buffer, frame_resh, axis=0)
 
-            # CRITICAL FIX: Correct slicing to maintain exactly FRAMES when full
-            # OLD BUG: self._buffer[1:FRAMES] would give 9 frames if buffer was 11
-            # NEW FIX: Keep last FRAMES only
             if self._buffer.shape[0] > FRAMES:
-                self._buffer = self._buffer[-FRAMES:]  # Keep last FRAMES frames
+                self._buffer = self._buffer[-FRAMES:]
 
     def ready(self) -> bool:
         with self._lock:
@@ -215,13 +93,10 @@ class VideoInferenceService(object):
 
     def _predict_sync(self):
         """
-        CRITICAL FIX: 
-        - Copy buffer snapshot to avoid race conditions
-        - Add TensorFlow session management
-        - Proper error handling to prevent crashes
+        Predict a word from a copy of the frames, and keep the answer.
         """
         try:
-            # CRITICAL: Take snapshot of buffer with lock
+            # Copy the frames while holding the lock
             with self._lock:
                 if self._buffer.shape[0] < FRAMES:
                     return self._last_result  # Not ready, return cached result
@@ -229,11 +104,9 @@ class VideoInferenceService(object):
                 # Create a copy to avoid buffer modification during prediction
                 buffer_snapshot = np.copy(self._buffer)
             
-            # EXACT reshape: frame_buffer.reshape(1, *frame_buffer.shape)
+            # The model expects a batch, so this is a batch of one
             inp = buffer_snapshot.reshape(1, *buffer_snapshot.shape)  # (1, T, H, W, C)
             
-            # CRITICAL FIX: TensorFlow prediction with proper settings
-            # Use verbose=0 to suppress logs, predict_on_batch for efficiency
             preds = self.model.predict(inp, verbose=0)[0]  # (num_classes,)
             
             best_idx = int(np.argmax(preds))
@@ -252,14 +125,14 @@ class VideoInferenceService(object):
             return self._last_result
             
         except Exception as e:
-            # CRITICAL: Log error but don't crash the server
+            # A failed prediction is logged, and the server keeps running
             import logging
             logging.error(f"[PREDICTION ERROR] {e}", exc_info=True)
             return self._last_result  # Return last known good result
 
     def maybe_launch_prediction(self) -> bool:
         """
-        Mirror: if not x.is_alive(): x = Thread(target=make_prediction, ...); x.start()
+        Start a prediction unless one is already running.
         Returns True if a new prediction was started, False otherwise.
         """
         if not self.ready():
@@ -276,7 +149,7 @@ class VideoInferenceService(object):
     
     def cleanup(self):
         """
-        CRITICAL: Cleanup resources on disconnect to prevent memory leaks
+        Drop this person's frames, and wait briefly for a running prediction.
         """
         with self._lock:
             # Clear buffer to free memory

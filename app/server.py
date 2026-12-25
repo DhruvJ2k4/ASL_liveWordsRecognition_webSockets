@@ -1,114 +1,3 @@
-# # app/server.py
-# # -*- coding: utf-8 -*-
-# # Python 3.7
-
-# import socketio
-# from fastapi import FastAPI
-# from fastapi.middleware.cors import CORSMiddleware
-
-# from .config import DIM
-# from .labels import LABELS
-# from .utils import b64_to_bgr_image, preprocess_frame_bgr_exact
-# from .model_runtime import load_runtime_model, VideoInferenceService
-
-
-# # ------------------------------------------------------------------------------
-# # Base FastAPI app (kept for /healthz, /labels routes)
-# # ------------------------------------------------------------------------------
-# fastapi_app = FastAPI(title="ASL Realtime Backend (Socket.IO)", version="1.0.0")
-
-# fastapi_app.add_middleware(
-#     CORSMiddleware,
-#     allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-# )
-
-# _MODEL = None
-
-
-# @fastapi_app.on_event("startup")
-# def _startup():
-#     global _MODEL
-#     _MODEL = load_runtime_model()
-
-
-# @fastapi_app.get("/healthz")
-# def health():
-#     return {"status": "ok", "model": _MODEL.__class__.__name__}
-
-
-# @fastapi_app.get("/labels")
-# def get_labels():
-#     return LABELS
-
-
-# # ------------------------------------------------------------------------------
-# # Socket.IO Server
-# # ------------------------------------------------------------------------------
-# sio = socketio.AsyncServer(
-#     async_mode="asgi",
-#     cors_allowed_origins="*",
-# )
-
-# # The final exposed ASGI app combines FastAPI + Socket.IO
-# app = socketio.ASGIApp(sio, fastapi_app)
-
-# # Track one VideoInferenceService per connected client
-# clients = {}
-
-
-# # ------------------------------------------------------------------------------
-# # Socket.IO Events
-# # ------------------------------------------------------------------------------
-# @sio.event
-# async def connect(sid, environ):
-#     # Create inference session for client
-#     clients[sid] = VideoInferenceService(_MODEL)
-#     await sio.emit("status", {"message": "ready"}, to=sid)
-
-
-# @sio.event
-# async def disconnect(sid):
-#     # Remove services on disconnect
-#     if sid in clients:
-#         del clients[sid]
-
-
-# @sio.event
-# async def frame(sid, data):
-#     """
-#     Client sends:
-#        sio.emit("frame", { image: "<base64JPEG>" })
-
-#     Server responds:
-#        sio.emit("prediction", { label: "...", score: ... })
-#     """
-
-#     svc = clients.get(sid)
-#     if svc is None:
-#         return
-
-#     try:
-#         img_bgr = b64_to_bgr_image(data["image"])
-#         frame_norm = preprocess_frame_bgr_exact(img_bgr, DIM)
-#         svc.add_frame_already_normalized(frame_norm)
-#     except Exception:
-#         # We intentionally avoid sending error spam for real-time streaming
-#         return
-
-#     # Trigger prediction exactly like your original code (only if previous thread done)
-#     svc.maybe_launch_prediction()
-
-#     # Return *latest* prediction every frame (same semantics as showing gloss_show on screen)
-#     result = svc.current_result()
-
-#     await sio.emit("prediction", {
-#         "label": result["label"],
-#         "score": result["score"]
-#     }, to=sid)
-
-# app/server.py
-# -*- coding: utf-8 -*-
-# Python 3.7
 import os
 import logging
 import socketio
@@ -175,8 +64,7 @@ def get_labels():
 # ------------------------------------------------------------------------------
 
 
-
-# CRITICAL FIX: Proper Socket.IO configuration to prevent crashes
+# Socket.IO settings
 sio = socketio.AsyncServer(
     async_mode="asgi",
     cors_allowed_origins=CORS_ORIGINS if CORS_ORIGINS != ["*"] else "*",
@@ -205,7 +93,7 @@ clients = {}
 
 @sio.event
 async def connect(sid, environ):
-    # CRITICAL FIX: Rate limiting to prevent server overload
+    # Turn new people away once the server is full
     if len(clients) >= MAX_CLIENTS:
         log.warning(f"[CONNECT] Max clients ({MAX_CLIENTS}) reached, rejecting {sid}")
         await sio.emit("error", {"message": "Server at capacity, please try again later"}, to=sid)
@@ -220,7 +108,7 @@ async def connect(sid, environ):
 @sio.event
 async def disconnect(sid):
     if sid in clients:
-        # CRITICAL FIX: Cleanup resources to prevent memory leaks
+        # Free this person's frames and model state
         try:
             clients[sid].cleanup()
         except Exception as e:
@@ -252,8 +140,6 @@ async def frame(sid, data):
         img_bgr = b64_to_bgr_image(data["image"])
         frame_norm = preprocess_frame_bgr_exact(img_bgr, DIM)
         svc.add_frame_already_normalized(frame_norm)
-        # REDUCED LOGGING: Only log at debug level to prevent log spam
-        # log.debug(f"[FRAME] Received frame from {sid}, buffer size: {svc._buffer.shape[0]}")
     except Exception as e:
         log.error(f"[ERROR] Frame decode/preprocess failed for {sid}: {e}")
         return  # Skip frame silently to avoid client flood
@@ -265,7 +151,7 @@ async def frame(sid, data):
     result = svc.current_result()
     label, score = result["label"], result["score"]
 
-    # REDUCED LOGGING: Only log when prediction actually changes or is significant
+    # Log new predictions and confident ones, not every frame
     if launched or (label != "none" and score > 0.6):
         log.info(f"[PREDICTION] Client {sid}: {label} ({score:.2f})")
 

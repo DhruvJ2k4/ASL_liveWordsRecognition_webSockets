@@ -16,10 +16,8 @@ def b64_to_bgr_image(b64_string: str) -> np.ndarray:
 
 def preprocess_frame_bgr_exact(img_bgr: np.ndarray, dim: Tuple[int, int]) -> np.ndarray:
     """
-    EXACT match to user's script:
-      frame_res = cv2.resize(frame, dim)
-      frame_res = frame_res / 255.0
-    No color conversion. Output shape: (H, W, 3), dtype float32.
+    Resize and scale to 0..1, the way the model expects its input.
+    No colour conversion: the frame stays BGR. Returns (H, W, 3), float32.
     """
     frame_res = cv2.resize(img_bgr, dim)
     frame_res = frame_res.astype("float32") / 255.0

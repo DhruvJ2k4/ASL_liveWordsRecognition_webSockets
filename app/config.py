@@ -18,7 +18,7 @@ CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*").split(",")
 # Logging
 LOG_LEVEL = os.getenv("LOG_LEVEL", "info")
 
-# CRITICAL: TensorFlow Threading Configuration
+# How many threads TensorFlow may use
 # Limit TensorFlow threads to prevent CPU overload and crashes
 TF_INTER_OP_THREADS = int(os.getenv("TF_INTER_OP_THREADS", "1"))
 TF_INTRA_OP_THREADS = int(os.getenv("TF_INTRA_OP_THREADS", "2"))
