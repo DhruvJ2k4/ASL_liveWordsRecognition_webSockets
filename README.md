@@ -1,16 +1,16 @@
 # Ten frames, one word
 
-<a href="https://dhruvj2k4.github.io/#print-words"><img align="left" width="174" src=".github/readme/words.png" alt="Three positions on a strip of video frames"></a>
+<a href="https://dhruvj2k4.github.io/lab/#hat"><img align="left" width="174" src=".github/readme/words.png" alt="Three positions on a strip of video frames"></a>
 
 A still image captures a handshape. A short sequence captures motion. This Socket.IO service runs a MobileNetV2 and GRU model over a sliding window for **20 isolated ASL word classes**.
 
-[Follow the sliding window](https://dhruvj2k4.github.io/#print-words) from one frame to the next. The feature extractor sees individual images. The recurrent layer gets the sequence.
+[Follow an illustrated sign](https://dhruvj2k4.github.io/lab/#hat) from one frame to the next. The feature extractor sees individual images. The recurrent layer gets the sequence.
 
 <br clear="left">
 
 ![A ten-frame sequence goes through feature extraction and temporal classification](.github/readme/how.svg)
 
-[Inspect recorded test clips](https://dhruvj2k4.github.io/lab/#hat) · [Model runtime](app/model_runtime.py) · [Vocabulary](app/labels.py)
+[Step through BOOK and HELLO](https://dhruvj2k4.github.io/lab/#hat) · [Model runtime](app/model_runtime.py) · [Vocabulary](app/labels.py)
 
 ## From webcam to prediction
 
