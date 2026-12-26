@@ -1,6 +1,12 @@
 # Ten frames, one word
 
+<a href="https://dhruvj2k4.github.io/#print-words"><img align="left" width="174" src=".github/readme/words.png" alt="Three positions on a strip of video frames"></a>
+
 A still image captures a handshape. A short sequence captures motion. This Socket.IO service runs a MobileNetV2 and GRU model over a sliding window for **20 isolated ASL word classes**.
+
+[Follow the sliding window](https://dhruvj2k4.github.io/#print-words) from one frame to the next. The feature extractor sees individual images. The recurrent layer gets the sequence.
+
+<br clear="left">
 
 ![A ten-frame sequence goes through feature extraction and temporal classification](.github/readme/how.svg)
 
